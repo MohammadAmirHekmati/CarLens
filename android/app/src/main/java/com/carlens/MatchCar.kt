@@ -30,6 +30,14 @@ class MatchCar(private val assets: AssetManager) : FrameProcessorPlugin() {
         }
     }
 
+    private val weights by lazy {
+        val rows = org.json.JSONArray(assets.open("weights.json").bufferedReader().use { it.readText() })
+        List(rows.length()) { i ->
+            val row = rows.getJSONArray(i)
+            FloatArray(row.length()) { row.getDouble(it).toFloat() }
+        }
+    }
+
     private val pixels = IntArray(224 * 224)
     private val input = ByteBuffer.allocateDirect(pixels.size * 12).order(ByteOrder.nativeOrder())
     private val output = arrayOf(FloatArray(1024))
@@ -57,15 +65,26 @@ class MatchCar(private val assets: AssetManager) : FrameProcessorPlugin() {
         net.run(input, output)
         val vector = output[0]
         val norm = sqrt(vector.fold(0f) { sum, x -> sum + x*x }).coerceAtLeast(1e-6f)
-        val ranked = samples.mapValues { (_, rows) ->
+
+        val similarities = samples.values.flatMap { rows ->
             rows.map { row ->
                 var dot = 0f
                 for (i in vector.indices) dot += vector[i] * row[i]
                 dot / norm
-            }.sortedDescending().take(3).average()
-        }.entries.sortedByDescending { it.value }
+            }
+        }
+        val scores = weights.map { row ->
+            var score = 0f
+            for (i in row.indices) score += row[i] * similarities[i]
+            score
+        }
+        val ranked = scores.indices.sortedByDescending { scores[it] }
         val best = ranked.first()
-        if (best.value < 0.52 || best.value - ranked[1].value < 0.02) return ""
-        return best.key + ":" + (best.value * 100).toInt()
+        if (scores[best] - scores[ranked[1]] < 0.2f) return ""
+        val key = samples.keys.elementAt(best)
+        val offset = samples.values.take(best).sumOf { it.size }
+        val similarity = similarities.drop(offset).take(samples.getValue(key).size).maxOrNull() ?: 0f
+        if (similarity < 0.5f) return ""
+        return key + ":" + (similarity * 100).toInt()
     }
 }

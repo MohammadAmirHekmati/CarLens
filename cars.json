@@ -1,11 +1,9 @@
 {
-  "peugeot/207i":"پژو ۲۰۷",
-  "peugeot/206":"پژو ۲۰۶",
-  "peugeot/pars":"پژو پارس",
-  "dena":"دنا",
-  "pride/131":"پراید ۱۳۱",
-  "samand":"سمند",
-  "tiba":"تیبا",
-  "hyundai/sonata":"هیوندای سوناتا",
-  "toyota/camry":"تویوتا کمری"
+  "peugeot/207i": "پژو ۲۰۷",
+  "peugeot/206": "پژو ۲۰۶",
+  "peugeot/pars": "پژو پارس",
+  "pride/131": "پراید ۱۳۱",
+  "samand": "سمند",
+  "tiba": "تیبا",
+  "toyota/camry": "تویوتا کمری"
 }

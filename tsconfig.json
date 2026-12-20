@@ -1,0 +1,13 @@
+{
+  "extends": "@react-native/typescript-config/tsconfig.json",
+  "include": [
+    "App.tsx"
+  ],
+  "compilerOptions": {
+    "types": [
+      "react",
+      "react-native",
+      "node"
+    ]
+  }
+}
