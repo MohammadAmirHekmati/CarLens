@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AppState,
+  Alert,
   Linking,
   Modal,
   Pressable,
@@ -12,6 +13,7 @@ import {
 } from "react-native";
 import {
   Camera,
+  useCameraFormat,
   VisionCameraProxy,
   runAtTargetFps,
   useCameraDevice,
@@ -20,6 +22,30 @@ import {
 } from "react-native-vision-camera";
 import { Worklets } from "react-native-worklets-core";
 import { WebView } from "react-native-webview";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+
+const labels: string[] = require("./labels.json");
+const families: Record<string, string[]> = {
+  family131: ["pride/131", "pride/saba-glxi", "pride/hatchback"],
+  family132: ["pride/132", "pride/111"],
+};
+type Correction = { key: string; vector: number[] };
+const storageKey = "sivd-v2-corrections";
+
+function localMatch(vector: number[], examples: Correction[]) {
+  let best = 0.96;
+  let key = "";
+  for (const example of examples) {
+    const similarity =
+      vector.reduce((sum, value, i) => sum + value * example.vector[i], 0) /
+      1e8;
+    if (similarity > best) {
+      best = similarity;
+      key = example.key;
+    }
+  }
+  return key;
+}
 
 const cars: Record<string, string> = require("./cars.json");
 const { prices, urlFor, importPage } = require("./pricing");
@@ -42,6 +68,20 @@ const money = (price: number) => price.toLocaleString("fa-IR");
 
 export default function App() {
   const device = useCameraDevice("back");
+  const format = useCameraFormat(device, [
+    { videoResolution: { width: 1280, height: 720 } },
+  ]);
+  const examples = useRef<Correction[]>([]);
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    AsyncStorage.getItem(storageKey)
+      .then((raw) => {
+        if (raw) examples.current = JSON.parse(raw);
+        setSaved(examples.current.length > 0);
+      })
+      .catch(() => Alert.alert("اصلاحات قبلی خوانده نشد"));
+  }, []);
   const { hasPermission, requestPermission } = useCameraPermission();
   const [active, setActive] = useState(true);
   const [manual, setManual] = useState("");
@@ -53,18 +93,58 @@ export default function App() {
   const [pageError, setPageError] = useState("");
   const browser = useRef<WebView>(null);
   const streak = useRef({ key: "", count: 0 });
-  const [detected, score] = match.split(":");
-  const key = manual || detected;
+  const [detected, score, features] = match.split(":");
+  const key = manual || (cars[detected] ? detected : "");
+  function select(id: string) {
+    setManual(id);
+    setMatch("");
+    setEditing(false);
+    streak.current = { key: "", count: 0 };
+  }
+  async function saveExamples(next: Correction[]) {
+    try {
+      await AsyncStorage.setItem(storageKey, JSON.stringify(next));
+      examples.current = next;
+      setSaved(next.length > 0);
+    } catch {
+      Alert.alert("ذخیره تغییرات انجام نشد");
+    }
+  }
+  function correct(id: string) {
+    Alert.alert(
+      cars[id],
+      "بردار ویژگی این خودرو برای تشخیص‌های مشابه فقط روی این گوشی ذخیره شود؟",
+      [
+        { text: "لغو", style: "cancel" },
+        { text: "فقط انتخاب", onPress: () => select(id) },
+        {
+          text: "ذخیره و انتخاب",
+          onPress: () => {
+            const next = { key: id, vector: features.split(",").map(Number) };
+            void saveExamples([next, ...examples.current].slice(0, 40));
+            select(id);
+          },
+        },
+      ]
+    );
+  }
   const report = useMemo(
     () =>
       Worklets.createRunOnJS((result: string) => {
-        const name = result.split(":")[0];
+        const [index, confidence, raw] = result.split(":");
+        const local = raw
+          ? localMatch(raw.split(",").map(Number), examples.current)
+          : "";
+        const name = local || labels[Number.parseInt(index, 10)] || "";
         const last = streak.current;
         streak.current = {
           key: name,
           count: last.key === name ? last.count + 1 : 1,
         };
-        if (streak.current.count >= 3) setMatch(result);
+        if (streak.current.count >= 3)
+          setMatch(
+            name ? [name, local ? "local" : confidence, raw].join(":") : ""
+          );
       }),
     []
   );
@@ -111,6 +191,23 @@ export default function App() {
 
   return (
     <View style={s.root}>
+      <Modal visible={editing} onRequestClose={() => setEditing(false)}>
+        <View style={s.root}>
+          <View style={s.header}>
+            <Text style={s.link} onPress={() => setEditing(false)}>
+              بستن
+            </Text>
+            <Text style={s.title}>مدل درست را انتخاب کن</Text>
+          </View>
+          <ScrollView contentContainerStyle={{ paddingHorizontal: 20 }}>
+            {Object.keys(cars).map((id) => (
+              <Pressable key={id} style={s.ad} onPress={() => correct(id)}>
+                <Text style={s.text}>{cars[id]}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      </Modal>
       {!!page && (
         <Modal visible onRequestClose={() => setPage("")}>
           <View style={s.root}>
@@ -157,7 +254,8 @@ export default function App() {
           <Camera
             style={StyleSheet.absoluteFill}
             device={device}
-            isActive={active && !page}
+            format={format}
+            isActive={active && !page && !editing}
             frameProcessor={manual ? undefined : processor}
             pixelFormat="yuv"
           />
@@ -177,7 +275,9 @@ export default function App() {
           {manual
             ? "انتخاب دستی"
             : score
-            ? "شباهت تصویری " + score + "٪"
+            ? score === "local"
+              ? "بر اساس اصلاح قبلی"
+              : "امتیاز مدل " + score + "٪"
             : "خودرو را وسط کادر قرار بده"}
         </Text>
       </View>
@@ -191,11 +291,7 @@ export default function App() {
             <Pressable
               key={id}
               style={[s.chip, manual === id && s.selected]}
-              onPress={() => {
-                setManual(id);
-                setMatch("");
-                streak.current = { key: "", count: 0 };
-              }}
+              onPress={() => select(id)}
             >
               <Text style={s.text}>{cars[id] || "خودکار"}</Text>
             </Pressable>
@@ -203,8 +299,34 @@ export default function App() {
         </ScrollView>
       </View>
       <ScrollView style={s.panel}>
-        <Text style={s.title}>{cars[key] || "تشخیص آزمایشی خودرو"}</Text>
-        {!key && (
+        <Text style={s.title}>
+          {cars[key] ||
+            (families[detected] ? "تیپ پراید را انتخاب کن" : "تشخیص خودرو")}
+        </Text>
+        {families[detected]?.map((id) => (
+          <Text key={id} style={s.link} onPress={() => select(id)}>
+            {cars[id]}
+          </Text>
+        ))}
+        {!!features && !manual && (
+          <Text style={s.link} onPress={() => setEditing(true)}>
+            اصلاح تشخیص
+          </Text>
+        )}
+        {saved && (
+          <Text
+            style={s.text}
+            onPress={() =>
+              Alert.alert("پاک کردن اصلاحات ذخیره‌شده؟", "", [
+                { text: "لغو" },
+                { text: "پاک کردن", onPress: () => void saveExamples([]) },
+              ])
+            }
+          >
+            پاک کردن اصلاحات محلی
+          </Text>
+        )}
+        {!key && !families[detected] && (
           <Text style={s.text}>
             برای دیدن قیمت می‌تونی مدل رو دستی انتخاب کنی.
           </Text>

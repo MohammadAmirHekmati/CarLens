@@ -1,6 +1,6 @@
 {
   "name": "carlens",
-  "version": "0.0.1",
+  "version": "2.0.0",
   "private": true,
   "scripts": {
     "android": "react-native run-android",
@@ -9,6 +9,7 @@
     "test": "node --test test.js"
   },
   "dependencies": {
+    "@react-native-async-storage/async-storage": "^2.2.0",
     "express": "5.1.0",
     "react": "18.3.1",
     "react-native": "0.76.9",
