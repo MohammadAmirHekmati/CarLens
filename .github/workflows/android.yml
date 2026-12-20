@@ -25,8 +25,11 @@ jobs:
           name: CarLens
           path: android/app/build/outputs/apk/release/app-release.apk
       - if: github.ref == 'refs/heads/main'
-        run: gh release create "preview-$GITHUB_RUN_ID" android/app/build/outputs/apk/release/app-release.apk#CarLens.apk --prerelease --title "CarLens Android preview" --notes "Experimental ARM build with a temporary debug signature."
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk CarLens.apk
+          gh release create "preview-$GITHUB_RUN_ID" CarLens.apk --target "$GITHUB_SHA" --prerelease --title "CarLens Android preview #${{ github.run_number }}" --notes "Experimental ARM build with a temporary debug signature."
         env:
           GH_TOKEN: ${{ github.token }}
+
 
 

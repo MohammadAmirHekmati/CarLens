@@ -62,9 +62,7 @@ async function download(key) {
   try {
     const response = await fetch(urlFor(key), { signal: controller.signal });
     if (!response.ok) throw Error("پاسخ دیوار " + response.status);
-    const data = parse(await response.text(), key);
-    cache.set(key, data);
-    return data;
+    return importPage(await response.text(), key);
   } finally {
     clearTimeout(timer);
   }
@@ -80,4 +78,9 @@ async function prices(key) {
     );
   return pending.get(key);
 }
-module.exports = { prices, parse, urlFor };
+function importPage(html, key) {
+  const data = parse(html, key);
+  cache.set(key, data);
+  return data;
+}
+module.exports = { prices, parse, urlFor, importPage };

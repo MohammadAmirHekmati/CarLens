@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AppState,
   Linking,
+  Modal,
   Pressable,
   ScrollView,
   StatusBar,
@@ -18,9 +19,17 @@ import {
   useFrameProcessor,
 } from "react-native-vision-camera";
 import { Worklets } from "react-native-worklets-core";
+import { WebView } from "react-native-webview";
 
 const cars: Record<string, string> = require("./cars.json");
-const { prices, urlFor } = require("./pricing");
+const { prices, urlFor, importPage } = require("./pricing");
+const readCards = `
+  (() => {
+    const cards = Array.from(document.querySelectorAll('article')).slice(0, 40);
+    window.ReactNativeWebView.postMessage(cards.map(card => card.outerHTML).join(''));
+  })();
+  true;
+`;
 const plugin = VisionCameraProxy.initFrameProcessorPlugin("matchCar", {});
 type Quote = {
   min: number;
@@ -40,6 +49,9 @@ export default function App() {
   const [quote, setQuote] = useState<Quote>();
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [page, setPage] = useState("");
+  const [pageError, setPageError] = useState("");
+  const browser = useRef<WebView>(null);
   const streak = useRef({ key: "", count: 0 });
   const [detected, score] = match.split(":");
   const key = manual || detected;
@@ -99,6 +111,42 @@ export default function App() {
 
   return (
     <View style={s.root}>
+      {!!page && (
+        <Modal visible onRequestClose={() => setPage("")}>
+          <View style={s.root}>
+            <View style={s.header}>
+              <Text style={s.text} onPress={() => setPage("")}>
+                بستن
+              </Text>
+              <Text
+                style={s.link}
+                onPress={() => browser.current?.injectJavaScript(readCards)}
+              >
+                محاسبه از این صفحه
+              </Text>
+            </View>
+            {!!pageError && <Text style={s.text}>{pageError}</Text>}
+            <WebView
+              ref={browser}
+              source={{ uri: urlFor(page) }}
+              startInLoadingState
+              onShouldStartLoadWithRequest={(request) =>
+                request.url === urlFor(page)
+              }
+              onMessage={({ nativeEvent }) => {
+                if (nativeEvent.url !== urlFor(page)) return;
+                try {
+                  importPage(nativeEvent.data, page);
+                  setRefresh((n) => n + 1);
+                  setPage("");
+                } catch {
+                  setPageError("بعد از نمایش چند آگهی، دوباره محاسبه کن.");
+                }
+              }}
+            />
+          </View>
+        </Modal>
+      )}
       <StatusBar backgroundColor="#101819" barStyle="light-content" />
       <View style={s.header}>
         <Text style={s.logo}>CarLens</Text>
@@ -109,7 +157,7 @@ export default function App() {
           <Camera
             style={StyleSheet.absoluteFill}
             device={device}
-            isActive={active}
+            isActive={active && !page}
             frameProcessor={manual ? undefined : processor}
             pixelFormat="yuv"
           />
@@ -167,9 +215,20 @@ export default function App() {
               مشاهده در دیوار مشهد ↗
             </Text>
             {error ? (
-              <Text style={s.text} onPress={() => setRefresh((n) => n + 1)}>
-                {error}
-              </Text>
+              <>
+                <Text
+                  style={s.link}
+                  onPress={() => {
+                    setPageError("");
+                    setPage(key);
+                  }}
+                >
+                  خواندن قیمت از صفحه دیوار
+                </Text>
+                <Text style={s.text} onPress={() => setRefresh((n) => n + 1)}>
+                  {error}
+                </Text>
+              </>
             ) : !quote ? (
               <Text style={s.text}>در حال دریافت قیمت…</Text>
             ) : (
