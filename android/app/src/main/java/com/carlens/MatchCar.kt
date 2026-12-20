@@ -31,6 +31,8 @@ class MatchCar(private val assets: AssetManager) : FrameProcessorPlugin() {
     private val count = FloatArray(1)
     private val logits = arrayOf(FloatArray(29))
     private val embedding = arrayOf(FloatArray(1280))
+    private val mirroredLogits = arrayOf(FloatArray(29))
+    private val mirroredEmbedding = arrayOf(FloatArray(1280))
 
     private fun locate(image: Bitmap): RectF? {
         val scaled = Bitmap.createScaledBitmap(image, 300, 300, true)
@@ -78,24 +80,31 @@ class MatchCar(private val assets: AssetManager) : FrameProcessorPlugin() {
         resized.getPixels(pixels, 0, 224, 0, 0, 224, 224)
         if (resized !== crop) resized.recycle()
         if (crop !== image) crop.recycle()
+        infer(false, logits, embedding)
+        infer(true, mirroredLogits, mirroredEmbedding)
+        val values = logits[0]
+        for (i in values.indices) values[i] = (values[i] + mirroredLogits[0][i]) / 2f
+        val best = values.indices.maxBy { values[it] }
+        val confidence = 1.0 / values.sumOf { exp((it - values[best]).toDouble()) }
+        if (confidence < 0.80) return ""
+        // Keep the original view for compatibility with saved corrections.
+        val features = embedding[0]
+        val norm = sqrt(features.fold(0f) { sum, x -> sum + x*x }).coerceAtLeast(1e-6f)
+        val vector = features.joinToString(",") { (it * 10000 / norm).toInt().toString() }
+        return "$best:${(confidence * 100).toInt()}:$vector"
+    }
+
+    private fun infer(mirror: Boolean, scoresOut: Array<FloatArray>, featuresOut: Array<FloatArray>) {
         input.rewind()
-        for (i in 0 until 224 * 224) {
-            val pixel = pixels[i]
+        for (row in 0 until 224) for (column in 0 until 224) {
+            val pixel = pixels[row * 224 + (if (mirror) 223 - column else column)]
             input.putFloat((((pixel shr 16) and 255) / 255f - .485f) / .229f)
             input.putFloat((((pixel shr 8) and 255) / 255f - .456f) / .224f)
             input.putFloat(((pixel and 255) / 255f - .406f) / .225f)
         }
         input.rewind()
         classifier.runForMultipleInputsOutputs(arrayOf<Any>(input),
-            mutableMapOf<Int, Any>(0 to logits, 1 to embedding))
-        val values = logits[0]
-        val best = values.indices.maxBy { values[it] }
-        val confidence = 1.0 / values.sumOf { exp((it - values[best]).toDouble()) }
-        if (confidence < 0.80) return ""
-        val features = embedding[0]
-        val norm = sqrt(features.fold(0f) { sum, x -> sum + x*x }).coerceAtLeast(1e-6f)
-        val vector = features.joinToString(",") { (it * 10000 / norm).toInt().toString() }
-        return "$best:${(confidence * 100).toInt()}:$vector"
+            mutableMapOf<Int, Any>(0 to scoresOut, 1 to featuresOut))
     }
 
     override fun callback(frame: Frame, params: Map<String, Any>?): String {

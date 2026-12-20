@@ -1,6 +1,6 @@
 {
   "name": "carlens",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "private": true,
   "scripts": {
     "android": "react-native run-android",
@@ -11,8 +11,10 @@
   "dependencies": {
     "@react-native-async-storage/async-storage": "^2.2.0",
     "express": "5.1.0",
+    "lucide-react-native": "^0.468.0",
     "react": "18.3.1",
     "react-native": "0.76.9",
+    "react-native-svg": "^15.11.2",
     "react-native-vision-camera": "4.7.3",
     "react-native-webview": "^13.13.5",
     "react-native-worklets-core": "1.6.2"

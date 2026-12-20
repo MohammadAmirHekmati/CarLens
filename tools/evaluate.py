@@ -24,10 +24,13 @@ def run(net, data):
     return [net.get_tensor(item['index'])[0] for item in net.get_output_details()]
 
 
-def classify(image):
+def classify(image, mirror=False):
     rgb = np.asarray(image.resize((224, 224), Image.Resampling.BILINEAR)) / 255
     normalized = (rgb - [.485, .456, .406]) / [.229, .224, .225]
     scores, _ = run(classifier, normalized.astype(np.float32))
+    if mirror:
+        flipped, _ = run(classifier, normalized[:, ::-1].astype(np.float32))
+        scores = (scores + flipped) / 2
     probs = np.exp(scores - scores.max())
     return scores.argmax(), probs.max() / probs.sum()
 
@@ -79,7 +82,7 @@ with zipfile.ZipFile(sys.argv[2]) as test:
         crop = locate(image)
         if crop is not None:
             counts[2] += 1
-            prediction, confidence = classify(crop)
+            prediction, confidence = classify(crop, mirror=True)
             if confidence >= .80:
                 counts[3] += 1
                 counts[4] += prediction == label

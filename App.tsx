@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AppState,
+  Animated,
+  TextInput,
+  ActivityIndicator,
+  useWindowDimensions,
   Alert,
   Linking,
   Modal,
@@ -16,19 +20,33 @@ import {
   useCameraFormat,
   VisionCameraProxy,
   runAtTargetFps,
+  runAsync,
   useCameraDevice,
   useCameraPermission,
   useFrameProcessor,
 } from "react-native-vision-camera";
 import { Worklets } from "react-native-worklets-core";
 import { WebView } from "react-native-webview";
+import {
+  Flashlight,
+  FlashlightOff,
+  MapPin,
+  ScanLine,
+  Pause,
+  Play,
+  X,
+  ArrowUpLeft,
+  PencilLine,
+  RotateCcw,
+  Camera as CameraIcon,
+  ChevronLeft,
+  ChartNoAxesColumn,
+  Trash2,
+} from "lucide-react-native";
+import Svg, { Defs, LinearGradient, Stop, Rect } from "react-native-svg";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const labels: string[] = require("./labels.json");
-const families: Record<string, string[]> = {
-  family131: ["pride/131", "pride/saba-glxi", "pride/hatchback"],
-  family132: ["pride/132", "pride/111"],
-};
 type Correction = { key: string; vector: number[] };
 const storageKey = "sivd-v2-corrections";
 
@@ -58,6 +76,7 @@ const readCards = `
 `;
 const plugin = VisionCameraProxy.initFrameProcessorPlugin("matchCar", {});
 type Quote = {
+  url: string;
   min: number;
   max: number;
   median: number;
@@ -66,7 +85,86 @@ type Quote = {
 };
 const money = (price: number) => price.toLocaleString("fa-IR");
 
+const mint = "#70F3C1";
+const regular = "Vazirmatn-Regular",
+  bold = "Vazirmatn-Bold";
+function normalize(text: string) {
+  return text
+    .toLowerCase()
+    .replace(/ي/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[۰-۹٠-٩]/g, (d) => String(d.charCodeAt(0) & 15))
+    .replace(/[\s‌-]/g, "");
+}
+function Finder({ scanning }: { scanning: boolean }) {
+  const progress = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!scanning) return;
+    const movement = Animated.loop(
+      Animated.sequence(
+        [1, 0].map((toValue) =>
+          Animated.timing(progress, {
+            toValue,
+            duration: 1900,
+            useNativeDriver: true,
+          })
+        )
+      )
+    );
+    movement.start();
+    return () => movement.stop();
+  }, [progress, scanning]);
+  return (
+    <View style={s.finder} pointerEvents="none">
+      {[0, 1, 2, 3].map((i) => (
+        <View
+          key={i}
+          style={[
+            s.corner,
+            i < 2 ? { top: 0 } : { bottom: 0 },
+            i === 0 || i === 3 ? { left: 0 } : { right: 0 },
+            { transform: [{ rotate: i * 90 + "deg" }] },
+          ]}
+        />
+      ))}
+      {scanning && (
+        <Animated.View
+          style={[
+            s.beam,
+            {
+              transform: [
+                {
+                  translateY: progress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [-66, 66],
+                  }),
+                },
+              ],
+            },
+          ]}
+        >
+          <Svg height="3" width="100%">
+            <Defs>
+              <LinearGradient id="line" x1="0%" x2="100%" y1="0%" y2="0%">
+                <Stop offset="0" stopColor={mint} stopOpacity="0" />
+                <Stop offset=".5" stopColor={mint} />
+                <Stop offset="1" stopColor={mint} stopOpacity="0" />
+              </LinearGradient>
+            </Defs>
+            <Rect width="100%" height="2" fill="url(#line)" />
+          </Svg>
+        </Animated.View>
+      )}
+    </View>
+  );
+}
 export default function App() {
+  const { height } = useWindowDimensions();
+  const [paused, setPaused] = useState(false);
+  const [torch, setTorch] = useState(false);
+  const [details, setDetails] = useState(false);
+  const [typed, setTyped] = useState("");
+  const frozen = useRef(false);
   const device = useCameraDevice("back");
   const format = useCameraFormat(device, [
     { videoResolution: { width: 1280, height: 720 } },
@@ -86,7 +184,7 @@ export default function App() {
   const [active, setActive] = useState(true);
   const [manual, setManual] = useState("");
   const [match, setMatch] = useState("");
-  const [quote, setQuote] = useState<Quote>();
+  const [result, setQuote] = useState<Quote>();
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [page, setPage] = useState("");
@@ -95,7 +193,25 @@ export default function App() {
   const streak = useRef({ key: "", count: 0 });
   const [detected, score, features] = match.split(":");
   const key = manual || (cars[detected] ? detected : "");
+  const quote = result?.url === (key ? urlFor(key) : "") ? result : undefined;
+  const locked = paused || editing || details || !!page || !!manual || !active;
+  frozen.current = locked;
+  function submitCorrection() {
+    const word = normalize(typed);
+    const id = Object.keys(cars).find((k) => normalize(cars[k]) === word);
+    const partial = Object.keys(cars).filter((k) =>
+      normalize(cars[k]).includes(word)
+    );
+    if (id) correct(id);
+    else if (word.length >= 2 && partial.length === 1) correct(partial[0]);
+    else
+      Alert.alert(
+        "نام خودرو مشخص نیست",
+        "نام کامل مدل را با شماره یا تیپ آن وارد کن."
+      );
+  }
   function select(id: string) {
+    setPaused(false);
     setManual(id);
     setMatch("");
     setEditing(false);
@@ -131,6 +247,7 @@ export default function App() {
   const report = useMemo(
     () =>
       Worklets.createRunOnJS((result: string) => {
+        if (frozen.current) return;
         const [index, confidence, raw] = result.split(":");
         const local = raw
           ? localMatch(raw.split(",").map(Number), examples.current)
@@ -141,6 +258,7 @@ export default function App() {
           key: name,
           count: last.key === name ? last.count + 1 : 1,
         };
+        if (last.key !== name && name) setMatch("");
         if (streak.current.count >= 3)
           setMatch(
             name ? [name, local ? "local" : confidence, raw].join(":") : ""
@@ -153,7 +271,10 @@ export default function App() {
       "worklet";
       runAtTargetFps(2, () => {
         "worklet";
-        if (plugin) report(plugin.call(frame) as string);
+        runAsync(frame, () => {
+          "worklet";
+          if (plugin) report(plugin.call(frame) as string);
+        });
       });
     },
     [report]
@@ -181,7 +302,7 @@ export default function App() {
           );
         })
         .catch(() => {
-          if (current) setError("قیمت در دسترس نیست • تلاش دوباره");
+          if (current) setError("قیمت فعلاً در دسترس نیست");
         });
     return () => {
       current = false;
@@ -189,30 +310,108 @@ export default function App() {
     };
   }, [key, refresh, active]);
 
+  const ready = !!device && hasPermission;
+  const title =
+    cars[key] ||
+    (detected
+      ? "پراید • تیپ نامشخص"
+      : paused
+      ? "اسکن متوقف شد"
+      : "در جست‌وجوی خودرو");
+  const field = () => {
+    setTyped("");
+    setEditing(true);
+  };
+  const resume = () => select("");
   return (
     <View style={s.root}>
-      <Modal visible={editing} onRequestClose={() => setEditing(false)}>
-        <View style={s.root}>
-          <View style={s.header}>
-            <Text style={s.link} onPress={() => setEditing(false)}>
-              بستن
-            </Text>
-            <Text style={s.title}>مدل درست را انتخاب کن</Text>
-          </View>
-          <ScrollView contentContainerStyle={{ paddingHorizontal: 20 }}>
-            {Object.keys(cars).map((id) => (
-              <Pressable key={id} style={s.ad} onPress={() => correct(id)}>
-                <Text style={s.text}>{cars[id]}</Text>
+      <StatusBar backgroundColor="#081214" barStyle="light-content" />
+      <Modal
+        visible={editing}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditing(false)}
+      >
+        <View style={s.shade}>
+          <View style={s.sheet}>
+            <View style={s.between}>
+              <Pressable
+                accessibilityLabel="بستن"
+                style={s.icon}
+                onPress={() => setEditing(false)}
+              >
+                <X color="white" />
               </Pressable>
-            ))}
-          </ScrollView>
+              <Text style={s.title}>اصلاح تشخیص</Text>
+            </View>
+            <TextInput
+              autoFocus
+              style={s.input}
+              value={typed}
+              onChangeText={setTyped}
+              placeholder="نام و مدل دقیق خودرو"
+              placeholderTextColor="#94A4A6"
+              onSubmitEditing={submitCorrection}
+            />
+            <Pressable style={s.primary} onPress={submitCorrection}>
+              <Text style={s.action}>تأیید مدل</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={details}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setDetails(false)}
+      >
+        <View style={s.shade}>
+          <View style={[s.sheet, { height: "82%" }]}>
+            <View style={s.between}>
+              <Pressable
+                style={s.icon}
+                accessibilityLabel="بستن"
+                onPress={() => setDetails(false)}
+              >
+                <X color="white" />
+              </Pressable>
+              <Text style={s.title}>{cars[key]}</Text>
+            </View>
+            {quote && (
+              <Text style={s.note}>
+                میانه قیمت {money(quote.median)} تومان •{" "}
+                {new Date(quote.time).toLocaleTimeString("fa-IR")}
+              </Text>
+            )}
+            <ScrollView style={{ flex: 1 }}>
+              {quote?.items.map((item) => (
+                <Pressable
+                  key={item.link}
+                  style={[s.between, s.ad]}
+                  onPress={() => Linking.openURL(item.link)}
+                >
+                  <ArrowUpLeft color={mint} size={20} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={s.body}>{item.title}</Text>
+                    <Text style={s.priceSmall}>{money(item.price)} تومان</Text>
+                  </View>
+                </Pressable>
+              ))}
+            </ScrollView>
+            <Pressable
+              style={s.primary}
+              onPress={() => Linking.openURL(urlFor(key))}
+            >
+              <Text style={s.action}>مشاهده در دیوار مشهد</Text>
+            </Pressable>
+          </View>
         </View>
       </Modal>
       {!!page && (
         <Modal visible onRequestClose={() => setPage("")}>
           <View style={s.root}>
-            <View style={s.header}>
-              <Text style={s.text} onPress={() => setPage("")}>
+            <View style={[s.between, { padding: 16 }]}>
+              <Text style={s.body} onPress={() => setPage("")}>
                 بستن
               </Text>
               <Text
@@ -222,7 +421,7 @@ export default function App() {
                 محاسبه از این صفحه
               </Text>
             </View>
-            {!!pageError && <Text style={s.text}>{pageError}</Text>}
+            {!!pageError && <Text style={s.body}>{pageError}</Text>}
             <WebView
               ref={browser}
               source={{ uri: urlFor(page) }}
@@ -244,192 +443,376 @@ export default function App() {
           </View>
         </Modal>
       )}
-      <StatusBar backgroundColor="#101819" barStyle="light-content" />
-      <View style={s.header}>
-        <Text style={s.logo}>CarLens</Text>
-        <Text style={s.text}>مشهد • دیوار</Text>
+
+      {ready && device && (
+        <Camera
+          style={StyleSheet.absoluteFill}
+          device={device}
+          format={format}
+          isActive={active && !page && !editing && !details}
+          torch={torch && device.hasTorch ? "on" : "off"}
+          frameProcessor={locked ? undefined : processor}
+          pixelFormat="yuv"
+        />
+      )}
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <Svg height="100%" width="100%">
+          <Defs>
+            <LinearGradient id="glass" x1="0%" y1="0%" x2="0%" y2="100%">
+              {[
+                ["0", 0.88],
+                [".25", 0.08],
+                [".5", 0],
+                [".8", 0.72],
+                ["1", 1],
+              ].map(([offset, opacity]) => (
+                <Stop
+                  key={offset}
+                  offset={String(offset)}
+                  stopColor="#061113"
+                  stopOpacity={Number(opacity)}
+                />
+              ))}
+            </LinearGradient>
+          </Defs>
+          <Rect height="100%" width="100%" fill="url(#glass)" />
+        </Svg>
       </View>
-      <View style={s.camera}>
-        {hasPermission && device ? (
-          <Camera
-            style={StyleSheet.absoluteFill}
-            device={device}
-            format={format}
-            isActive={active && !page && !editing}
-            frameProcessor={manual ? undefined : processor}
-            pixelFormat="yuv"
-          />
-        ) : (
-          <Pressable
-            onPress={async () => {
-              if (!(await requestPermission())) Linking.openSettings();
-            }}
-          >
-            <Text style={s.link}>
-              {hasPermission ? "در انتظار دوربین" : "فعال کردن دوربین"}
-            </Text>
-          </Pressable>
-        )}
-        {hasPermission && <View pointerEvents="none" style={s.target} />}
-        <Text style={s.hint}>
-          {manual
-            ? "انتخاب دستی"
-            : score
-            ? score === "local"
-              ? "بر اساس اصلاح قبلی"
-              : "امتیاز مدل " + score + "٪"
-            : "خودرو را وسط کادر قرار بده"}
-        </Text>
-      </View>
-      <View>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={s.row}
-        >
-          {["", ...Object.keys(cars)].map((id) => (
+      <View style={[s.between, s.top]}>
+        <View style={s.row}>
+          <ScanLine size={28} color={mint} />
+          <Text style={s.logo}>
+            Car<Text style={{ color: mint }}>Lens</Text>
+          </Text>
+        </View>
+        <View style={s.row}>
+          {saved && (
             <Pressable
-              key={id}
-              style={[s.chip, manual === id && s.selected]}
-              onPress={() => select(id)}
+              style={s.icon}
+              accessibilityLabel="پاک کردن اصلاحات"
+              onPress={() =>
+                Alert.alert("اصلاحات محلی پاک شوند؟", "", [
+                  { text: "لغو" },
+                  { text: "پاک کردن", onPress: () => void saveExamples([]) },
+                ])
+              }
             >
-              <Text style={s.text}>{cars[id] || "خودکار"}</Text>
+              <Trash2 size={19} color="white" />
             </Pressable>
-          ))}
-        </ScrollView>
+          )}
+          {ready && device?.hasTorch && (
+            <Pressable
+              style={s.icon}
+              accessibilityLabel="چراغ قوه"
+              onPress={() => setTorch((v) => !v)}
+            >
+              {torch ? (
+                <FlashlightOff color={mint} size={20} />
+              ) : (
+                <Flashlight color="white" size={20} />
+              )}
+            </Pressable>
+          )}
+          {ready && (
+            <Pressable
+              style={s.icon}
+              accessibilityLabel={paused || manual ? "ادامه اسکن" : "توقف اسکن"}
+              onPress={() => (paused || manual ? resume() : setPaused(true))}
+            >
+              {paused || manual ? (
+                <Play color={mint} size={20} />
+              ) : (
+                <Pause color="white" size={20} />
+              )}
+            </Pressable>
+          )}
+        </View>
       </View>
-      <ScrollView style={s.panel}>
-        <Text style={s.title}>
-          {cars[key] ||
-            (families[detected] ? "تیپ پراید را انتخاب کن" : "تشخیص خودرو")}
-        </Text>
-        {families[detected]?.map((id) => (
-          <Text key={id} style={s.link} onPress={() => select(id)}>
-            {cars[id]}
-          </Text>
-        ))}
-        {!!features && !manual && (
-          <Text style={s.link} onPress={() => setEditing(true)}>
-            اصلاح تشخیص
-          </Text>
+      <View style={s.center} pointerEvents="none">
+        {ready ? (
+          <Finder scanning={!locked && !detected} />
+        ) : (
+          <View style={s.cameraSign}>
+            <CameraIcon color={mint} size={52} strokeWidth={1.5} />
+          </View>
         )}
-        {saved && (
-          <Text
-            style={s.text}
-            onPress={() =>
-              Alert.alert("پاک کردن اصلاحات ذخیره‌شده؟", "", [
-                { text: "لغو" },
-                { text: "پاک کردن", onPress: () => void saveExamples([]) },
-              ])
-            }
-          >
-            پاک کردن اصلاحات محلی
-          </Text>
-        )}
-        {!key && !families[detected] && (
-          <Text style={s.text}>
-            برای دیدن قیمت می‌تونی مدل رو دستی انتخاب کنی.
-          </Text>
-        )}
-        {!!key && (
-          <>
-            <Text style={s.link} onPress={() => Linking.openURL(urlFor(key))}>
-              مشاهده در دیوار مشهد ↗
-            </Text>
-            {error ? (
-              <>
-                <Text
-                  style={s.link}
-                  onPress={() => {
-                    setPageError("");
-                    setPage(key);
+      </View>
+      <View style={[s.sheet, s.panel, { maxHeight: height * 0.48 }]}>
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{ gap: 10 }}
+        >
+          <View style={s.between}>
+            <View style={s.row}>
+              <MapPin size={15} color={mint} />
+              <Text style={s.note}>مشهد</Text>
+            </View>
+            {ready && (
+              <View style={s.row}>
+                <Text style={s.status}>
+                  {manual
+                    ? "اصلاح شده"
+                    : paused
+                    ? "توقف اسکن"
+                    : score === "local"
+                    ? "تشخیص محلی"
+                    : score
+                    ? "امتیاز مدل " + money(Number(score)) + "٪"
+                    : "اسکن زنده"}
+                </Text>
+                <View
+                  style={[s.dot, locked && { backgroundColor: "#9BAAAB" }]}
+                />
+              </View>
+            )}
+          </View>
+          {!ready ? (
+            <>
+              <Text style={s.title}>
+                {hasPermission ? "در انتظار دوربین" : "تشخیص خودرو با دوربین"}
+              </Text>
+              <Text style={s.body}>
+                تصویر روی گوشی پردازش می‌شه. برای قیمت روز به اینترنت نیاز داری.
+              </Text>
+              {!hasPermission && (
+                <Pressable
+                  style={s.primary}
+                  onPress={async () => {
+                    if (!(await requestPermission())) Linking.openSettings();
                   }}
                 >
-                  خواندن قیمت از صفحه دیوار
-                </Text>
-                <Text style={s.text} onPress={() => setRefresh((n) => n + 1)}>
-                  {error}
-                </Text>
-              </>
-            ) : !quote ? (
-              <Text style={s.text}>در حال دریافت قیمت…</Text>
-            ) : (
-              <>
-                <Text style={s.title}>
-                  {money(quote.min)} تا {money(quote.max)}
-                </Text>
-                <Text style={s.text}>تومان • میانه {money(quote.median)}</Text>
-                <Text style={s.text}>
-                  {quote.items.length} آگهی از سال‌های مختلف •{" "}
-                  {new Date(quote.time).toLocaleTimeString("fa-IR")}
-                </Text>
-                {quote.items.map((item) => (
+                  <CameraIcon color="#06241C" size={20} />
+                  <Text style={s.action}>فعال کردن دوربین</Text>
+                </Pressable>
+              )}
+            </>
+          ) : (
+            <>
+              <View style={s.between}>
+                {features && !manual ? (
                   <Pressable
-                    key={item.link}
-                    style={s.ad}
-                    onPress={() => Linking.openURL(item.link)}
+                    style={s.icon}
+                    accessibilityLabel="اصلاح تشخیص"
+                    onPress={field}
                   >
-                    <Text style={s.text}>{item.title}</Text>
-                    <Text style={s.link}>{money(item.price)} تومان</Text>
+                    <PencilLine color={mint} size={18} />
                   </Pressable>
+                ) : (
+                  <View />
+                )}
+                <Text
+                  style={[s.title, { flex: 1 }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                >
+                  {title}
+                </Text>
+              </View>
+              {!key && (
+                <Text style={s.body}>
+                  {detected
+                    ? "برای قیمت دقیق‌تر، تیپ خودرو رو وارد کن."
+                    : paused
+                    ? "برای ادامه، دکمه پخش رو بزن."
+                    : "خودرو رو کامل داخل کادر بگیر و یک لحظه ثابت نگه دار."}
+                </Text>
+              )}
+              {!key && !!detected && (
+                <Pressable style={s.primary} onPress={field}>
+                  <Text style={s.action}>وارد کردن تیپ</Text>
+                </Pressable>
+              )}
+              {!!key &&
+                (error ? (
+                  <>
+                    <View style={s.between}>
+                      <Pressable
+                        style={s.icon}
+                        accessibilityLabel="تلاش دوباره"
+                        onPress={() => setRefresh((n) => n + 1)}
+                      >
+                        <RotateCcw size={19} color={mint} />
+                      </Pressable>
+                      <Text style={s.body}>{error}</Text>
+                    </View>
+                    <Pressable
+                      style={s.primary}
+                      onPress={() => {
+                        setPageError("");
+                        setPage(key);
+                      }}
+                    >
+                      <ArrowUpLeft color="#06241C" size={20} />
+                      <Text style={s.action}>خواندن قیمت از دیوار</Text>
+                    </Pressable>
+                  </>
+                ) : quote ? (
+                  <>
+                    <View style={s.between}>
+                      <Text style={s.note}>تومان</Text>
+                      <Text style={s.note}>بازه قیمت آگهی‌ها</Text>
+                    </View>
+                    <View style={s.range}>
+                      <Text
+                        style={s.price}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                      >
+                        {money(quote.max)}
+                      </Text>
+                      <Text style={s.note}>تا</Text>
+                      <Text
+                        style={s.price}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                      >
+                        {money(quote.min)}
+                      </Text>
+                    </View>
+                    <Pressable
+                      style={s.primary}
+                      onPress={() => setDetails(true)}
+                    >
+                      <ChevronLeft color="#06241C" size={20} />
+                      <Text style={s.action}>
+                        بررسی {money(quote.items.length)} آگهی
+                      </Text>
+                      <ChartNoAxesColumn size={18} color="#06241C" />
+                    </Pressable>
+                  </>
+                ) : (
+                  <View style={s.row}>
+                    <ActivityIndicator color={mint} />
+                    <Text style={s.body}>دریافت قیمت از دیوار…</Text>
+                  </View>
                 ))}
-              </>
-            )}
-          </>
-        )}
-      </ScrollView>
+            </>
+          )}
+        </ScrollView>
+      </View>
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#101819" },
-  header: {
+  root: { flex: 1, backgroundColor: "#081214", direction: "ltr" },
+  top: { padding: 20 },
+  row: { flexDirection: "row", alignItems: "center", gap: 8 },
+  between: {
     flexDirection: "row",
-    justifyContent: "space-between",
-    padding: 16,
     alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
   },
-  logo: { color: "#70f2c1", fontSize: 24, fontWeight: "900" },
-  camera: {
-    height: "43%",
+  icon: {
+    height: 44,
+    width: 44,
+    borderRadius: 22,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#102122ce",
+    borderColor: "#ffffff29",
+    borderWidth: 1,
+  },
+  logo: { fontSize: 24, color: "white", letterSpacing: -1, fontWeight: "900" },
+  center: { flex: 1, alignItems: "center", justifyContent: "center" },
+  cameraSign: {
+    width: 116,
+    height: 116,
+    borderRadius: 58,
+    backgroundColor: "#112B28",
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#070c0d",
+    borderColor: "#265547",
+    borderWidth: 1,
   },
-  target: {
+  finder: {
+    width: "86%",
+    height: "68%",
+    maxHeight: 280,
+    justifyContent: "center",
+  },
+  corner: {
     position: "absolute",
-    width: "78%",
-    height: "70%",
-    borderRadius: 24,
-    borderColor: "#70f2c1",
-    borderWidth: 2,
+    width: 36,
+    height: 36,
+    borderColor: mint,
+    borderTopWidth: 3,
+    borderLeftWidth: 3,
+    borderTopLeftRadius: 18,
   },
-  hint: {
-    position: "absolute",
-    bottom: 6,
-    color: "white",
-    backgroundColor: "#101819dd",
-    padding: 6,
-    borderRadius: 8,
+  beam: { width: "100%" },
+  shade: { flex: 1, justifyContent: "flex-end", backgroundColor: "#030a0cbf" },
+  sheet: {
+    backgroundColor: "#101D20",
+    padding: 22,
+    borderTopRightRadius: 30,
+    borderTopLeftRadius: 30,
+    gap: 16,
   },
-  row: { padding: 12, gap: 8 },
-  chip: {
-    backgroundColor: "#253335",
-    borderRadius: 20,
-    paddingHorizontal: 16,
-    paddingVertical: 5,
+  panel: {
+    backgroundColor: "#0b171af7",
+    margin: 14,
+    padding: 20,
+    borderRadius: 30,
+    borderColor: "#ffffff26",
+    borderWidth: 1,
   },
-  selected: { backgroundColor: "#16674e" },
-  panel: { flex: 1, paddingHorizontal: 18 },
   title: {
-    fontSize: 20,
-    color: "white",
-    fontWeight: "bold",
+    fontFamily: bold,
+    fontSize: 23,
+    color: "#FAFFFD",
     textAlign: "right",
-    marginVertical: 4,
   },
-  text: { color: "#e0eeee", textAlign: "right", lineHeight: 26 },
-  link: { color: "#70f2c1", textAlign: "right", lineHeight: 30 },
-  ad: { borderTopWidth: 1, borderColor: "#304344", paddingVertical: 10 },
+  body: {
+    fontFamily: regular,
+    fontSize: 15,
+    lineHeight: 26,
+    color: "#C3CFCE",
+    textAlign: "right",
+  },
+  note: {
+    fontFamily: regular,
+    fontSize: 13,
+    color: "#B5C4C4",
+    textAlign: "right",
+  },
+  link: { fontFamily: bold, color: mint, fontSize: 15 },
+  status: { fontFamily: bold, fontSize: 13, color: mint },
+  dot: { height: 8, width: 8, borderRadius: 4, backgroundColor: mint },
+  primary: {
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 10,
+    minHeight: 52,
+    borderRadius: 18,
+    backgroundColor: mint,
+    marginTop: 4,
+  },
+  action: { fontFamily: bold, fontSize: 16, color: "#06241C" },
+  input: {
+    fontFamily: regular,
+    textAlign: "right",
+    color: "white",
+    fontSize: 17,
+    backgroundColor: "#1B2C30",
+    padding: 14,
+    borderRadius: 15,
+  },
+  range: { flexDirection: "row", alignItems: "center", gap: 6 },
+  price: {
+    fontFamily: bold,
+    fontSize: 22,
+    color: mint,
+    flex: 1,
+    textAlign: "center",
+  },
+  priceSmall: {
+    fontFamily: bold,
+    fontSize: 16,
+    color: mint,
+    textAlign: "right",
+  },
+  ad: { paddingVertical: 14, borderTopWidth: 1, borderColor: "#294044" },
 });

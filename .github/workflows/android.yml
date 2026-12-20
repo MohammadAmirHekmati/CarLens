@@ -27,7 +27,7 @@ jobs:
       - if: github.ref == 'refs/heads/main'
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk CarLens.apk
-          gh release create "preview-$GITHUB_RUN_ID" CarLens.apk --target "$GITHUB_SHA" --prerelease --title "CarLens 2.0.1 Android preview #${{ github.run_number }}" --notes "New adaptive CarLens launcher icon with themed icon support. ARM preview with temporary debug signing."
+          gh release create "preview-$GITHUB_RUN_ID" CarLens.apk --target "$GITHUB_SHA" --prerelease --title "CarLens 2.1 Android preview #${{ github.run_number }}" --notes "Camera-first interface, Persian typography and dual-view inference. ARM preview with temporary debug signing."
         env:
           GH_TOKEN: ${{ github.token }}
 
